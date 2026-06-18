@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>My Free Time</title>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<style>
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    max-width: 600px;
+    margin: 0 auto;
+    padding: 20px;
+    background: #f7f7f8;
+    color: #1a1a1a;
+  }
+  h1 {
+    font-size: 1.3rem;
+    margin-bottom: 4px;
+  }
+  .controls {
+    background: white;
+    border-radius: 12px;
+    padding: 16px;
+    margin-bottom: 16px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+  }
+  .controls label {
+    display: block;
+    font-size: 0.85rem;
+    color: #555;
+    margin-top: 10px;
+  }
+  .controls input {
+    width: 100%;
+    padding: 8px;
+    margin-top: 4px;
+    border: 1px solid #ddd;
+    border-radius: 8px;
+    font-size: 1rem;
+    box-sizing: border-box;
+  }
+  button {
+    background: #2563eb;
+    color: white;
+    border: none;
+    padding: 12px 16px;
+    border-radius: 10px;
+    font-size: 1rem;
+    width: 100%;
+    margin-top: 14px;
+    cursor: pointer;
+  }
+  button:disabled {
+    background: #aaa;
+  }
+  #output {
+    background: white;
+    border-radius: 12px;
+    padding: 16px;
+    white-space: pre-wrap;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.95rem;
+    min-height: 60px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.08);
+  }
+  #copyBtn {
+    background: #16a34a;
+    display: none;
+  }
+  #status {
+    font-size: 0.85rem;
+    color: #777;
+    margin-top: 8px;
+  }
+</style>
+</head>
+<body>
+
+<h1>My Free Time</h1>
+<div id="status">Not signed in</div>
+
+<div class="controls">
+  <label>Days ahead (weekdays only)</label>
+  <input type="number" id="daysInput" value="5" min="1" max="14">
+
+  <label>Start hour (24h, e.g. 9)</label>
+  <input type="number" id="startHourInput" value="9" min="0" max="23">
+
+  <label>End hour (24h, e.g. 18)</label>
+  <input type="number" id="endHourInput" value="18" min="1" max="24">
+
+  <button id="signInBtn">Sign in with Google</button>
+  <button id="runBtn" style="display:none;">Get my free time</button>
+</div>
+
+<div id="output">Sign in, then tap "Get my free time."</div>
+<button id="copyBtn">Copy to clipboard</button>
+
+<script>
+const CLIENT_ID = "146768571080-ifnnjp7nuqbfsfjoo4kqhpmrl2gt42is.apps.googleusercontent.com";
+const SCOPES = "https://www.googleapis.com/auth/calendar.readonly";
+
+// Names of calendars (as they appear in your Google Calendar sidebar) that should
+// count as "busy" time. Everything else (Birthdays, Tasks, Holidays, etc.) is ignored.
+const BUSY_CALENDAR_NAMES = ["Unsorted", "Calendar"];
+
+let accessToken = null;
+let tokenClient = null;
+let calendarIdMap = {}; // name -> id, populated after sign-in
+
+window.onload = function () {
+  tokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: CLIENT_ID,
+    scope: SCOPES,
+    callback: (response) => {
+      if (response.error) {
+        document.getElementById("status").textContent = "Sign-in error: " + response.error;
+        return;
+      }
+      accessToken = response.access_token;
+      document.getElementById("status").textContent = "Signed in ✓";
+      document.getElementById("signInBtn").style.display = "none";
+      document.getElementById("runBtn").style.display = "block";
+    },
+  });
+
+  document.getElementById("signInBtn").addEventListener("click", () => {
+    tokenClient.requestAccessToken();
+  });
+
+  document.getElementById("runBtn").addEventListener("click", runFreeTime);
+  document.getElementById("copyBtn").addEventListener("click", copyOutput);
+};
+
+function copyOutput() {
+  const text = document.getElementById("output").textContent;
+  navigator.clipboard.writeText(text).then(() => {
+    const btn = document.getElementById("copyBtn");
+    const original = btn.textContent;
+    btn.textContent = "Copied!";
+    setTimeout(() => (btn.textContent = original), 1500);
+  });
+}
+
+async function getCalendarIdsForNames(names) {
+  const resp = await fetch("https://www.googleapis.com/calendar/v3/users/me/calendarList", {
+    headers: { Authorization: "Bearer " + accessToken },
+  });
+  if (!resp.ok) {
+    throw new Error("Failed to list calendars: " + resp.status);
+  }
+  const data = await resp.json();
+  const items = data.items || [];
+
+  const ids = [];
+  for (const name of names) {
+    const match = items.find((c) => c.summary === name);
+    if (match) {
+      ids.push(match.id);
+    } else {
+      console.warn(`Calendar named "${name}" not found in your calendar list.`);
+    }
+  }
+  return ids;
+}
+
+function fmtTime(date) {
+  let h = date.getHours();
+  const m = date.getMinutes();
+  const ampm = h >= 12 ? "pm" : "am";
+  h = h % 12;
+  if (h === 0) h = 12;
+  if (m === 0) return `${h}${ampm}`;
+  return `${h}:${String(m).padStart(2, "0")}${ampm}`;
+}
+
+function mergeBusy(events) {
+  const sorted = events.slice().sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const [s, e] of sorted) {
+    if (merged.length && s <= merged[merged.length - 1][1]) {
+      merged[merged.length - 1][1] = new Date(Math.max(merged[merged.length - 1][1], e));
+    } else {
+      merged.push([s, e]);
+    }
+  }
+  return merged;
+}
+
+function computeFreeSlots(busy, dayStart, dayEnd) {
+  const clipped = busy
+    .map(([s, e]) => [new Date(Math.max(s, dayStart)), new Date(Math.min(e, dayEnd))])
+    .filter(([s, e]) => s < e);
+
+  const merged = mergeBusy(clipped);
+
+  const free = [];
+  let cursor = dayStart;
+  for (const [s, e] of merged) {
+    if (cursor < s) free.push([cursor, s]);
+    cursor = new Date(Math.max(cursor, e));
+  }
+  if (cursor < dayEnd) free.push([cursor, dayEnd]);
+  return free;
+}
+
+async function runFreeTime() {
+  const output = document.getElementById("output");
+  const copyBtn = document.getElementById("copyBtn");
+  output.textContent = "Loading...";
+  copyBtn.style.display = "none";
+
+  const numDays = parseInt(document.getElementById("daysInput").value, 10);
+  const startHour = parseInt(document.getElementById("startHourInput").value, 10);
+  const endHour = parseInt(document.getElementById("endHourInput").value, 10);
+
+  // Build weekday list
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const targetDays = [];
+  let d = new Date(today);
+  while (targetDays.length < numDays) {
+    if (d.getDay() !== 0 && d.getDay() !== 6) {
+      targetDays.push(new Date(d));
+    }
+    d.setDate(d.getDate() + 1);
+  }
+
+  const rangeStart = new Date(targetDays[0]);
+  rangeStart.setHours(0, 0, 0, 0);
+  const rangeEnd = new Date(targetDays[targetDays.length - 1]);
+  rangeEnd.setHours(23, 59, 59, 0);
+
+  try {
+    const calendarIds = await getCalendarIdsForNames(BUSY_CALENDAR_NAMES);
+
+    if (calendarIds.length === 0) {
+      output.textContent = "Couldn't find any of the configured calendars: " + BUSY_CALENDAR_NAMES.join(", ");
+      return;
+    }
+
+    let allEvents = [];
+
+    for (const calId of calendarIds) {
+      const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events?` +
+        `timeMin=${rangeStart.toISOString()}&timeMax=${rangeEnd.toISOString()}` +
+        `&singleEvents=true&orderBy=startTime`;
+
+      const resp = await fetch(url, {
+        headers: { Authorization: "Bearer " + accessToken },
+      });
+
+      if (!resp.ok) {
+        const errText = await resp.text();
+        output.textContent = `Error fetching calendar (${calId}): ${resp.status}\n${errText}`;
+        return;
+      }
+
+      const data = await resp.json();
+      const events = (data.items || [])
+        .filter((e) => e.transparency !== "transparent")
+        .filter((e) => e.start && e.start.dateTime && e.end && e.end.dateTime)
+        .map((e) => [new Date(e.start.dateTime), new Date(e.end.dateTime)]);
+
+      allEvents = allEvents.concat(events);
+    }
+
+    const events = allEvents;
+
+    let lines = [];
+    for (const day of targetDays) {
+      const dayStart = new Date(day);
+      dayStart.setHours(startHour, 0, 0, 0);
+      const dayEnd = new Date(day);
+      dayEnd.setHours(endHour, 0, 0, 0);
+
+      const dayBusy = events.filter(
+        ([s, e]) =>
+          s.toDateString() === day.toDateString() ||
+          e.toDateString() === day.toDateString()
+      );
+
+      const freeSlots = computeFreeSlots(dayBusy, dayStart, dayEnd);
+      if (freeSlots.length === 0) continue;
+
+      const label = day.toLocaleDateString("en-US", {
+        weekday: "long",
+        month: "long",
+        day: "numeric",
+      });
+      const slotsStr = freeSlots
+        .map(([s, e]) => `${fmtTime(s)}-${fmtTime(e)}`)
+        .join(", ");
+      lines.push(`${label}, ${slotsStr}`);
+    }
+
+    output.textContent = lines.length ? lines.join("\n") : "No free time found in this window.";
+    copyBtn.style.display = lines.length ? "block" : "none";
+  } catch (err) {
+    output.textContent = "Error: " + err.message;
+  }
+}
+</script>
+
+</body>
+</html>
